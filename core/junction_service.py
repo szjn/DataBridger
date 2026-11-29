@@ -47,6 +47,12 @@ _DeviceIoControl.argtypes = (
 _CloseHandle = _k32.CloseHandle
 _CloseHandle.restype = wintypes.BOOL
 _CloseHandle.argtypes = (ctypes.c_void_p,)
+_GetFileAttributesW = _k32.GetFileAttributesW
+_GetFileAttributesW.restype = wintypes.DWORD
+_GetFileAttributesW.argtypes = (wintypes.LPCWSTR,)
+INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF
+ERROR_FILE_NOT_FOUND = 2
+ERROR_PATH_NOT_FOUND = 3
 
 
 @dataclass(frozen=True)
@@ -307,16 +313,32 @@ def remove_junction(link_path: str) -> None:
         raise ToolError(humanize(exc, context="断开联结失败")) from exc
 
 
+def _probe_dir(path: str) -> str:
+    """轻量检查目录是否存在，避免严格 stat 对可打开目录的误判。"""
+    if _GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES:
+        return "ok"
+    err = ctypes.get_last_error()
+    return "missing" if err in (ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND) else "denied"
+
+
 def junction_state(link_path: str, target_path: str) -> str:
-    """返回 ok / missing / target_missing / changed。"""
+    """返回 ok / missing / target_missing / changed / denied。"""
     if not os.path.lexists(link_path):
+        if _probe_dir(link_path) == "denied":
+            return "denied"
         return "missing"
     info = read_reparse(link_path)
     if not info or not (info.is_junction or info.is_symlink):
         return "missing"
-    if not os.path.isdir(link_path):
+    link_state = _probe_dir(link_path)
+    if link_state == "denied":
+        return "denied"
+    if link_state == "missing":
         return "target_missing"
-    if not os.path.isdir(target_path):
+    target_state = _probe_dir(target_path)
+    if target_state == "denied":
+        return "denied"
+    if target_state == "missing":
         return "target_missing"
     if info.target and _norm(info.target) != _norm(target_path):
         return "changed"

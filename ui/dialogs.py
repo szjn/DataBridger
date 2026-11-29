@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import html
 import os
+import time
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
@@ -1077,15 +1078,38 @@ class ResumeTasksDialog(QDialog):
         self.accept()
 
 
+def _log_open_failure(path: str, exc: OSError | None) -> None:
+    from core.paths import data_dir
+
+    winerror = 0
+    if exc is not None:
+        winerror = getattr(exc, "winerror", None) or getattr(exc, "errno", None) or 0
+    try:
+        with open(data_dir() / "error.log", "a", encoding="utf-8") as fh:
+            fh.write(f"\n===== {time.strftime('%Y-%m-%dT%H:%M:%S')} =====\n")
+            fh.write(f"open_path_failed pid={os.getpid()} path={path} winerror={winerror}\n")
+    except OSError:
+        pass
+
+
 def open_path(parent, path: str) -> bool:
-    if not path or not os.path.exists(path):
-        show_error(parent, "无法打开", f"位置不存在或已失效：\n{path}")
+    if not path:
+        show_error(parent, "无法打开", "没有可打开的路径。")
         return False
     try:
         os.startfile(path)
         return True
     except OSError as exc:
-        from core.errors import humanize
+        _log_open_failure(path, exc)
+        if not os.path.lexists(path):
+            show_error(parent, "无法打开", f"位置不存在或已失效：\n{path}")
+        else:
+            from core.errors import humanize
 
-        show_error(parent, "无法打开", humanize(exc, context="打开文件夹失败"))
+            detail = humanize(exc, context="打开文件夹失败")
+            show_error(
+                parent,
+                "无法打开",
+                f"系统无法打开该位置：\n{path}\n\n{detail}",
+            )
         return False

@@ -65,6 +65,7 @@ _STATE_TEXT = {
     "missing": ("⚠ 已失效", BAD),
     "target_missing": ("⚠ 目标丢失", BAD),
     "changed": ("⚠ 目标已改变", WARN),
+    "denied": ("⚠ 暂时无法访问", WARN),
 }
 
 
@@ -380,6 +381,7 @@ class JunctionsPage(QWidget):
                 "missing": "联结不存在（可能被手动删除，或记录已过期）。",
                 "target_missing": "目标位置不存在（磁盘可能被拔出，或数据被移动/删除）。",
                 "changed": "联结指向的目标位置与台账记录不一致。",
+                "denied": "联结存在，但当前暂时无法访问目标（可能被安全软件占用或权限受限）。稍后点“刷新”可重试。",
             }
             item.setToolTip(tips.get(state, ""))
         if self._sort_col == STATUS_COL and self._sort_state != SORT_DEFAULT:
@@ -423,7 +425,7 @@ class JunctionsPage(QWidget):
             return records
         descending = self._sort_state == SORT_DESC
         if self._sort_col == STATUS_COL:
-            ranks = {"ok": 0, "changed": 1, "target_missing": 2, "missing": 3}
+            ranks = {"ok": 0, "changed": 1, "denied": 2, "target_missing": 3, "missing": 4}
             records.sort(
                 key=lambda r: (
                     ranks.get(self._states.get(os.path.normcase(r.link_path)), 4),
@@ -491,7 +493,8 @@ class JunctionsPage(QWidget):
                 f"“{path}”\n\n{reason}。为避免误操作系统文件，程序不会打开该位置。",
             )
             return
-        open_path(self, path)
+        if not open_path(self, path):
+            self.refresh(quiet=True)
 
     def _open_record(self, record: JunctionRecord) -> None:
         for path in (record.link_path, record.target_path):
@@ -503,7 +506,8 @@ class JunctionsPage(QWidget):
                     "为避免误操作系统文件，程序不会打开该位置。",
                 )
                 return
-        open_path(self, record.link_path)
+        if not open_path(self, record.link_path):
+            self.refresh(quiet=True)
 
     def _open_row(self, index) -> None:
         record = self._record_for_row(index.row())
