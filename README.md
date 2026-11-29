@@ -74,22 +74,6 @@ py -3 -m venv .venv
 
 如果系统没有 `py` 启动器，可将上述命令中的 `py -3` 换成已安装的 `python`。
 
-## 构建安装程序
-
-构建前需要准备完整的 onedir 打包目录 `dist\DataBridger`，并安装 Inno Setup 6。然后双击：
-
-```bat
-installer\build-installer.bat
-```
-
-生成的安装包位于：
-
-```text
-dist\installer\DataBridger-Setup-1.0.0.exe
-```
-
-安装包内包含自动生成的 `unins000.exe` 卸载程序。
-
 ## 使用说明
 
 ### 1. 选择并迁移文件夹
@@ -203,11 +187,6 @@ DataBridger/
 │  └─ workers.py                  # 后台任务
 ├─ tests/
 │  └─ test_core.py                # 核心功能测试
-├─ installer/
-│  ├─ DataBridger.iss             # Inno Setup 安装与卸载配置
-│  ├─ build-installer.bat         # 一键构建安装程序
-│  └─ Languages/
-│     └─ ChineseSimplified.isl    # 简体中文安装界面
 ├─ 首次安装依赖.bat               # 创建虚拟环境并安装依赖
 ├─ 启动DataBridger.bat            # 批处理启动入口
 └─ 启动DataBridger.vbs            # 无控制台启动入口
