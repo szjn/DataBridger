@@ -35,7 +35,7 @@ psutil>=5.9,<8
 
 ### 方式一：使用安装程序
 
-1. 取得安装包 `[DataBridger-Setup-1.0.0.exe](https://github.com/szjn/DataBridger/releases/tag/v1.0.0)`。
+1. 取得安装包 `**[DataBridger-Setup-1.0.0.exe](https://github.com/szjn/DataBridger/releases/tag/v1.0.0)**`。
 2. 双击安装包，按提示完成安装。
 3. 从桌面快捷方式或开始菜单启动 Data Bridger。
 
@@ -44,7 +44,7 @@ psutil>=5.9,<8
 卸载时，可使用开始菜单中的“卸载 Data Bridger”，或在 Windows 的“设置 → 应用 → 已安装的应用”中卸载。**卸载默认保留 `%APPDATA%\DataBridger` 中的配置、联结台账、日志和任务记录。**
 
 ### 方式二：使用压缩包
-1. 下载压缩包`[DataBridger.zip](https://github.com/szjn/DataBridger/releases/tag/v1.0.0)`。
+1. 下载压缩包`**[DataBridger.zip](https://github.com/szjn/DataBridger/releases/tag/v1.0.0)**`。
 2. 解压到指定目录。
 3. 双击 DataBridger.exe 运行。
 
