@@ -37,6 +37,8 @@ class SizeScanWorker(QThread):
             if self.cancel_event.is_set():
                 break
             self.one.emit(self.generation, path, result)
+            # 主动让出 GIL，给界面线程留出处理事件的时间，避免大目录下持续卡顿
+            self.cancel_event.wait(0.002)
         self.done.emit(self.generation)
 
 

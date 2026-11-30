@@ -147,6 +147,8 @@ class LoadingOverlay(QWidget):
         super().__init__(parent)
         self.setObjectName("LoadingOverlay")
         self.setAttribute(Qt.WA_StyledBackground, True)
+        # 遮罩仅作提示用途：不拦截鼠标事件，避免“最短显示时间”窗口内吞掉用户点击
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self._parent = parent
         self._step = 0
         self._shown_at = 0.0

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 import psutil
 
-from .junction_service import is_inside, is_junction, is_reparse_point
+from .junction_service import get_junction_target, is_inside, is_junction, is_reparse_point
 from .winutil import ProcessUse, ext_path, is_ntfs
 
 _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -68,8 +68,46 @@ BLOCKED_KEYWORDS = (
     "default user",
 )
 
+# AppData 下强制不可迁移的固定容器（相对用户主目录的路径段，小写比较）
+APPDATA_BLOCKED_CONTAINERS = (
+    (
+        ("local", "temp"),
+        "AppData\\Local\\Temp 是系统临时目录，内容由系统清理机制管理，迁移没有收益，请改用 Windows 磁盘清理或存储感知处理",
+    ),
+    (
+        ("local", "microsoft"),
+        "AppData\\Local\\Microsoft 包含 Windows/Edge 等系统组件数据，对物理路径敏感，更新时可能整目录替换，不支持迁移",
+    ),
+    (
+        ("local", "packages"),
+        "AppData\\Local\\Packages 是 Microsoft Store（UWP）应用的沙箱容器，应用会拒绝重解析点，迁移会导致应用损坏，不支持迁移",
+    ),
+)
+
+# 上述容器中被放行的用户数据子树（Chromium 对缓存/配置目录的联结兼容性良好）
+APPDATA_ALLOWED_SUBTREES = (
+    ("local", "microsoft", "edge", "user data"),
+)
+
+# exe 扫描的深度与数量上限（启发式检查，超限时按“未发现”处理）
+_EXE_SCAN_MAX_DEPTH = 3
+_EXE_SCAN_MAX_ENTRIES = 30000
+_EXE_SHALLOW_DEPTH = 2  # 浅层（≤2）出现 .exe 视为应用主程序；更深的 exe 多为数据目录捆绑的工具
+_UNINSTALLER_PREFIX = "unins"  # unins000.exe / Uninst.exe / uninstall.exe 等卸载器前缀
+_FILE_ATTRIBUTE_DIRECTORY = 0x10
+
 FILE_ATTRIBUTE_HIDDEN = 0x2
 FILE_ATTRIBUTE_SYSTEM = 0x4
+
+_BLOCKLIST_NORMALIZED: list[str] | None = None
+_USERS_ROOT_CACHE: dict[str, str | None] = {}
+
+
+def _normalized_blocklist() -> list[str]:
+    global _BLOCKLIST_NORMALIZED
+    if _BLOCKLIST_NORMALIZED is None:
+        _BLOCKLIST_NORMALIZED = [normalize(b) for b in BLOCKLIST]
+    return _BLOCKLIST_NORMALIZED
 
 
 @dataclass
@@ -95,15 +133,20 @@ def _home() -> str:
 
 
 def _users_root(home_n: str) -> str | None:
+    if home_n in _USERS_ROOT_CACHE:
+        return _USERS_ROOT_CACHE[home_n]
     parent = os.path.dirname(home_n)
+    result: str | None = None
     if os.path.basename(parent).lower() == "users":
-        return parent
-    drive = os.environ.get("SystemDrive", "C:")
-    try:
-        candidate = normalize(drive + r"\Users")
-    except (ValueError, OSError):
-        return None
-    return candidate
+        result = parent
+    else:
+        drive = os.environ.get("SystemDrive", "C:")
+        try:
+            result = normalize(drive + r"\Users")
+        except (ValueError, OSError):
+            result = None
+    _USERS_ROOT_CACHE[home_n] = result
+    return result
 
 
 def file_attributes(path: str) -> int:
@@ -117,7 +160,7 @@ def is_hidden(path: str) -> bool:
     return bool(file_attributes(path) & FILE_ATTRIBUTE_HIDDEN)
 
 
-def blocked_reason(path: str, home: str | None = None) -> str | None:
+def blocked_reason(path: str, home: str | None = None, attrs: int | None = None) -> str | None:
     """如果是系统受保护目录，返回拒绝原因；否则返回 None。"""
     if not path:
         return "路径为空"
@@ -130,8 +173,7 @@ def blocked_reason(path: str, home: str | None = None) -> str | None:
         return "不允许迁移整个磁盘根目录，请选择具体的文件夹"
     if p == home_n:
         return "不允许迁移用户主目录本身，请选择它下面的子文件夹"
-    for blocked in BLOCKLIST:
-        b = normalize(blocked)
+    for blocked, b in zip(BLOCKLIST, _normalized_blocklist()):
         if p == b or p.startswith(b + "\\"):
             return f"“{blocked}”是系统受保护目录，为保护系统安全，不支持迁移"
     parts = p.split("\\")
@@ -155,7 +197,11 @@ def blocked_reason(path: str, home: str | None = None) -> str | None:
                     len(parts) == 3 and parts[2].lower() in ("local", "roaming", "locallow")
                 ):
                     return "不允许迁移整个 AppData 或 Local/Roaming 数据容器，请进入其中选择具体的应用文件夹或缓存目录"
-    attrs = file_attributes(path)
+    container_reason = _appdata_container_reason(p, home_n)
+    if container_reason:
+        return container_reason
+    if attrs is None:
+        attrs = file_attributes(path)
     if attrs & FILE_ATTRIBUTE_SYSTEM:
         return "该文件夹带有“系统”属性，为保护系统安全，不支持迁移"
     return None
@@ -172,8 +218,13 @@ def has_migratable_descendant(path: str, home: str | None = None) -> bool:
     home_n = normalize(home or _home())
     if is_drive_root(p) or p == home_n:
         return True
-    for blocked in BLOCKLIST:
-        b = normalize(blocked)
+    if _covers_allowed_subtree(p, home_n):
+        # 放行子树自身/祖先/内部：存在可迁移内容（如 Edge\User Data）
+        return True
+    if _inside_blocked_appdata_container(p, home_n):
+        # 强制拦截容器（Temp / Local\Microsoft / Local\Packages）内部整棵都不可迁移
+        return False
+    for b in _normalized_blocklist():
         if p == b or p.startswith(b + "\\"):
             return False
     for part in p.split("\\"):
@@ -207,10 +258,9 @@ def scan_blocked_reason(path: str, attrs: int | None = None) -> str | None:
         p = normalize(path)
     except (ValueError, OSError):
         return "路径格式不正确"
-    for blocked in BLOCKLIST:
-        b = normalize(blocked)
+    for b in _normalized_blocklist():
         if p == b or p.startswith(b + "\\"):
-            return f"“{blocked}”属于系统目录"
+            return "路径位于系统目录"
     for part in p.split("\\"):
         if part.lower() in BLOCKED_KEYWORDS:
             return "路径包含系统关键目录"
@@ -233,6 +283,105 @@ def scan_root_blocked_reason(path: str) -> str | None:
     return scan_blocked_reason(path)
 
 
+def _appdata_container_reason(p: str, home_n: str) -> str | None:
+    """判断是否命中 AppData 下强制不可迁移的固定容器。"""
+    try:
+        rel = os.path.relpath(p, home_n)
+    except ValueError:
+        return None
+    if not rel or rel.startswith(".."):
+        return None
+    parts = [part.lower() for part in rel.split("\\")]
+    if len(parts) < 2 or parts[0] != "appdata":
+        return None
+    for segments in APPDATA_ALLOWED_SUBTREES:
+        if parts[1 : len(segments) + 1] == list(segments):
+            return None  # 放行的用户数据子树
+    for segments, reason in APPDATA_BLOCKED_CONTAINERS:
+        if parts[1 : len(segments) + 1] == list(segments):
+            return reason
+    return None
+
+
+def _inside_blocked_appdata_container(p: str, home_n: str) -> bool:
+    """路径是否位于强制拦截容器内部（比容器本身更深）。"""
+    try:
+        rel = os.path.relpath(p, home_n)
+    except ValueError:
+        return False
+    if not rel or rel.startswith(".."):
+        return False
+    parts = [part.lower() for part in rel.split("\\")]
+    if len(parts) < 2 or parts[0] != "appdata":
+        return False
+    for segments, _reason in APPDATA_BLOCKED_CONTAINERS:
+        if len(parts) >= len(segments) + 2 and parts[1 : len(segments) + 1] == list(segments):
+            # 位于拦截容器内部，但若覆盖了放行子树则不算“整棵不可迁移”
+            return not _covers_allowed_subtree(p, home_n)
+    return False
+
+
+def _covers_allowed_subtree(p: str, home_n: str) -> bool:
+    """路径与某个放行子树相交：是放行子树自身、其祖先，或位于其内部。"""
+    try:
+        rel = os.path.relpath(p, home_n)
+    except ValueError:
+        return False
+    if not rel or rel.startswith(".."):
+        return False
+    parts = [part.lower() for part in rel.split("\\")]
+    for segments in APPDATA_ALLOWED_SUBTREES:
+        allowed_abs = ["appdata"] + list(segments)
+        n = min(len(parts), len(allowed_abs))
+        if parts[:n] == allowed_abs[:n]:
+            return True
+    return False
+
+
+def _detect_installed_app(path: str) -> tuple[str, str] | None:
+    """分层启发式：判断目录是否为安装的应用目录。
+
+    命中规则（按优先级）：
+    1. 任意深度（≤3）发现卸载器（unins*.exe 等）→ 安装目录铁证
+    2. 浅层（≤2）发现任意 .exe → 应用主程序（含 Squirrel 版本化子目录布局）
+    3. 仅深层 exe（如 extensions、node_modules 捆绑的工具）→ 数据目录，放行
+
+    返回 ("uninstaller"|"exe", 命中路径)；未命中或超限时返回 None。
+    """
+    base_depth = path.rstrip("\\").count("\\")
+    stack = [path]
+    seen = 0
+    while stack:
+        try:
+            with os.scandir(stack.pop()) as it:
+                for entry in it:
+                    seen += 1
+                    if seen > _EXE_SCAN_MAX_ENTRIES:
+                        return None
+                    try:
+                        st = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    attrs = getattr(st, "st_file_attributes", 0)
+                    if attrs & _FILE_ATTRIBUTE_REPARSE_POINT:
+                        continue
+                    if attrs & _FILE_ATTRIBUTE_DIRECTORY:
+                        if entry.path.rstrip("\\").count("\\") - base_depth < _EXE_SCAN_MAX_DEPTH:
+                            stack.append(entry.path)
+                        continue
+                    name = entry.name.lower()
+                    if not name.endswith(".exe"):
+                        continue
+                    if name.startswith(_UNINSTALLER_PREFIX):
+                        return ("uninstaller", entry.path)
+                    depth = entry.path.rstrip("\\").count("\\") - base_depth
+                    if depth <= _EXE_SHALLOW_DEPTH:
+                        return ("exe", entry.path)
+        except OSError:
+            continue
+    return None
+
+
 def check_source(path: str, home: str | None = None, require_size: bool = False) -> CheckResult:
     if not path:
         return CheckResult(False, "没有选择文件夹")
@@ -248,6 +397,33 @@ def check_source(path: str, home: str | None = None, require_size: bool = False)
     reason = blocked_reason(path, home)
     if reason:
         return CheckResult(False, reason, is_hidden=is_hidden(path))
+    # 祖先目录是联结：源位于其他联结内部，会形成嵌套联结（还原时顺序依赖）
+    ancestor = os.path.dirname(os.path.abspath(path))
+    drive = os.path.splitdrive(ancestor)[0] + "\\"
+    while ancestor and ancestor != drive and os.path.dirname(ancestor) != ancestor:
+        if is_junction(ancestor):
+            target = get_junction_target(ancestor)
+            return CheckResult(
+                False,
+                f"父目录“{ancestor}”已是目录联结（→ {target or '未知'}），在内部再建联结会形成嵌套、"
+                "还原时必须从最内层开始且可能卡住。请先还原父联结，或直接迁移父目录的整体内容",
+                is_hidden=is_hidden(path),
+            )
+        ancestor = os.path.dirname(ancestor)
+    app_hit = _detect_installed_app(path)
+    if app_hit:
+        kind, exe_path = app_hit
+        if kind == "uninstaller":
+            message = (
+                f"该文件夹内包含卸载程序（{os.path.basename(exe_path)}），是安装的应用目录；"
+                "卸载应用后原路径会变成无法断开的失效联结。请改为迁移其数据目录（如 AppData 下的用户数据）"
+            )
+        else:
+            message = (
+                f"该文件夹内包含可执行程序（{os.path.basename(exe_path)}），通常是安装的应用目录；"
+                "应用的更新器和卸载器依赖物理位置，迁移后可能失效。请改为迁移其数据目录（如 AppData 下的用户数据）"
+            )
+        return CheckResult(False, message, is_hidden=is_hidden(path))
     return CheckResult(True, "", is_hidden=is_hidden(path))
 
 

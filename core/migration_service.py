@@ -18,6 +18,7 @@ from .junction_service import (
     create_junction,
     is_inside,
     is_junction,
+    iter_junctions,
     junction_state,
     remove_junction,
 )
@@ -53,6 +54,7 @@ class PreflightReport:
     ok: bool
     items: list[MigrationItem] = field(default_factory=list)
     issues: list[str] = field(default_factory=list)
+    notices: list[str] = field(default_factory=list)
     processes: list[ProcessUse] = field(default_factory=list)
     free_by_drive: dict[str, int] = field(default_factory=dict)
 
@@ -225,6 +227,43 @@ class MigrationService:
                 raise CancelledError()
             source = os.path.abspath(item.source)
             target = os.path.abspath(item.target)
+
+            notice = browser_cache_notice(source)
+            if notice:
+                report.notices.append(f"{os.path.basename(source)}：{notice}")
+
+            # 源位于其他联结的真实数据内部（如沿联结路径迁移到真身所在盘）
+            for record in self.records.active_records():
+                tgt = record.target_path
+                if not tgt or safe_guard.is_drive_root(tgt):
+                    continue
+                # 系统兼容联结（如 C:\Documents and Settings → C:\Users）不作为嵌套依据：
+                # 其本身属于受保护系统路径，且“真实数据”覆盖整个用户目录，会造成全量误报
+                if safe_guard.blocked_reason(record.link_path) or safe_guard.scan_blocked_reason(
+                    record.link_path
+                ):
+                    continue
+                if is_inside(source, tgt):
+                    report.issues.append(
+                        f"{os.path.basename(source)}：位于联结“{record.link_path}”的真实数据内部（{tgt}），"
+                        "迁移会形成嵌套联结、还原父目录时会被卡住。请先还原该联结，或直接迁移联结本身"
+                    )
+                    report.ok = False
+                    break
+
+            # 源目录内部包含联结/链接：复制阶段无法安全处理，提前拦截
+            try:
+                inner_link = next(
+                    iter_junctions(source, skip=safe_guard.scan_blocked_reason), None
+                )
+            except OSError:
+                inner_link = None
+            if inner_link:
+                report.issues.append(
+                    f"{os.path.basename(source)}：文件夹内包含目录联结（{inner_link[0]}），无法安全迁移。"
+                    "请先断开内部联结，或迁移不含联结的子目录"
+                )
+                report.ok = False
 
             chk = safe_guard.check_source(source)
             if not chk.ok:
@@ -854,6 +893,17 @@ class MigrationService:
             detail = "\n".join(f"{p}：{m}" for p, m in errors[:20])
             if len(errors) > 20:
                 detail += f"\n……共 {len(errors)} 项"
+            has_link_errors = any(
+                ("联结" in msg) or ("符号链接" in msg) or ("重解析" in msg) for _, msg in errors
+            )
+            if has_link_errors:
+                raise ToolError(
+                    ErrorInfo(
+                        "文件夹内包含目录联结或符号链接，无法安全迁移。"
+                        "请先断开内部联结，或迁移不含联结的子目录。",
+                        raw=detail,
+                    )
+                )
             raise ToolError(
                 ErrorInfo(
                     f"复制过程中有 {len(errors)} 个文件未能复制（可能被占用或无权限）。请关闭相关程序后重试。",
@@ -1341,3 +1391,30 @@ class MigrationService:
 
 def overview_remaining(item_done: int, overall_base: int, overall_total: int) -> int:
     return max(0, overall_total - overall_base - item_done)
+
+
+_BROWSER_CACHE_MARKERS = ("microsoft\\edge\\user data\\", "google\\chrome\\user data\\")
+_BROWSER_CACHE_DIRS = (
+    "\\cache\\", "\\code cache\\", "\\gpu cache\\", "\\shadercache\\",
+    "\\grshadercache\\", "\\service worker\\", "\\file system\\",
+)
+
+
+def browser_cache_notice(source: str) -> str | None:
+    """浏览器数据目录（User Data 子树）的非阻断提示，按内容性质给出准确建议。"""
+    norm = os.path.normcase(os.path.abspath(source)).lower() + os.sep
+    if not any(marker in norm for marker in _BROWSER_CACHE_MARKERS):
+        return None
+    if any(d in norm for d in _BROWSER_CACHE_DIRS):
+        # 纯缓存目录：内容可再生，清理浏览数据即可释放
+        return (
+            "这是浏览器缓存目录（内容可再生）：可直接在浏览器设置 → 隐私 →“清除浏览数据”中清理"
+            "“缓存的图像和文件”并立即释放空间；缓存清理后会重新生长。"
+            "如确认需要迁移（未来的缓存将写入目标磁盘），可以继续"
+        )
+    # User Data 其他部分：混合内容，清理浏览数据只影响缓存部分
+    return (
+        "该目录属于浏览器数据目录（User Data）：其中的 Cache 等缓存子目录可通过浏览器"
+        "“清除浏览数据”清理释放部分空间；但书签、密码、扩展、网站数据（IndexedDB 等）"
+        "不会被清理删除。如确认需要整体迁移到目标磁盘，可以继续"
+    )

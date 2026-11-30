@@ -781,7 +781,9 @@ class MigrateWizard(QDialog):
                 self,
                 "迁移前检查未通过",
                 "请先处理以下问题，然后再开始迁移：",
-                "\n".join(report.issues) + ("\n\n占用详情：\n" + "\n".join(detail_lines) if detail_lines else ""),
+                "\n".join(report.issues)
+                + ("\n\n占用详情：\n" + "\n".join(detail_lines) if detail_lines else "")
+                + ("\n\n提示：\n" + "\n".join(getattr(report, "notices", [])) if getattr(report, "notices", []) else ""),
                 "warning",
             )
             dialog.exec()
@@ -791,6 +793,24 @@ class MigrateWizard(QDialog):
         for item, report_item in zip(self._plan.items, report.items):
             item.size_bytes = report_item.size_bytes
             item.files = report_item.files
+        notices = getattr(report, "notices", [])
+        if notices:
+            proceed = ask_confirm(
+                self,
+                "迁移前提示",
+                "检查通过，但有以下建议：\n\n" + "\n\n".join(notices) + "\n\n是否仍然迁移？",
+                ok_text="仍然迁移",
+                cancel_text="取消迁移",
+            )
+            if not proceed:
+                self._running = False
+                self._stop_progress_animation()
+                self.busy_label.setText("")
+                self.cancel_btn.setVisible(False)
+                self.step = 3
+                self._update_step_ui()
+                self._update_start_state()
+                return
         self._running = True
         self.progress.setRange(0, 1000)
         self._stop_progress_animation(0)

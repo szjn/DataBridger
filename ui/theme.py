@@ -407,7 +407,25 @@ def make_spinner_icon(step: int, color: str = "#475569", size: int = 48) -> QIco
     return QIcon(pm)
 
 
+_ICON_CACHE: dict[tuple[str, str, int], QIcon] = {}
+
+
+def _cached_icon(key: tuple[str, str, int], builder) -> QIcon:
+    icon = _ICON_CACHE.get(key)
+    if icon is None:
+        icon = builder()
+        _ICON_CACHE[key] = icon
+    return icon
+
+
 def make_lock_icon(color: str = "#D97706", size: int = 48) -> QIcon:
+    def build() -> QIcon:
+        return _draw_lock_icon(color, size)
+
+    return _cached_icon(("lock", color, size), build)
+
+
+def _draw_lock_icon(color: str, size: int) -> QIcon:
     pm = QPixmap(size, size)
     pm.fill(Qt.transparent)
     painter = QPainter(pm)
@@ -431,6 +449,13 @@ def make_lock_icon(color: str = "#D97706", size: int = 48) -> QIcon:
 
 
 def make_action_icon(kind: str, color: str = "#4B5563", size: int = 48) -> QIcon:
+    def build() -> QIcon:
+        return _draw_action_icon(kind, color, size)
+
+    return _cached_icon(("action", kind, color, size), build)
+
+
+def _draw_action_icon(kind: str, color: str, size: int) -> QIcon:
     pm = QPixmap(size, size)
     pm.fill(Qt.transparent)
     painter = QPainter(pm)

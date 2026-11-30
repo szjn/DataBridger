@@ -156,7 +156,7 @@ def list_children(path: str, home: str | None = None) -> list[ChildInfo]:
             tag = getattr(st, "st_reparse_tag", 0) if attrs & FILE_ATTRIBUTE_REPARSE_POINT else 0
             is_symlink = tag == IO_REPARSE_TAG_SYMLINK
             is_link = tag == IO_REPARSE_TAG_MOUNT_POINT or is_symlink
-            blocked = safe_guard.blocked_reason(entry.path, home=home)
+            blocked = safe_guard.blocked_reason(entry.path, home=home, attrs=attrs)
             if is_link and blocked:
                 # 系统兼容联结/链接（如 Documents and Settings）不可访问，不展示
                 continue

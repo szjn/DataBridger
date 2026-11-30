@@ -4,7 +4,7 @@ import html
 import os
 import time
 
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
@@ -981,6 +981,13 @@ class WatchPathsDialog(QDialog):
 
 
 class ResumeTasksDialog(QDialog):
+    CHECK_COL = 0
+    SOURCE_COL = 1
+    TARGET_COL = 2
+    PHASE_COL = 3
+    CREATED_COL = 4
+    UPDATED_COL = 5
+
     def __init__(self, parent, tasks: list[dict]):
         super().__init__(parent)
         self.setWindowTitle("未完成的迁移任务")
@@ -988,6 +995,7 @@ class ResumeTasksDialog(QDialog):
         self.tasks = tasks
         self.action_mode = "later"
         self.chosen: list[dict] = []
+        self._filling = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 18, 20, 16)
         layout.setSpacing(10)
@@ -997,20 +1005,46 @@ class ResumeTasksDialog(QDialog):
         layout.addWidget(
             muted_label("这些任务可能是被强制结束、断电或出错中断的。恢复会从断点继续，不会重复复制已完成的数据。")
         )
-        self.table = QTableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels(["原位置", "目标位置", "阶段", "创建时间", "最后更新"])
+
+        self.select_all = QCheckBox("全选")
+        self.select_all.setChecked(True)
+        self.select_all.toggled.connect(self._toggle_all)
+        layout.addWidget(self.select_all)
+
+        self.table = QTableWidget(0, 6)
+        self.table.setHorizontalHeaderLabels(["选择", "原位置", "目标位置", "阶段", "创建时间", "最后更新"])
         configure_table(self.table)
-        self.table.setSelectionMode(QTableWidget.ExtendedSelection)
-        self.table.setColumnWidth(0, 300)
-        self.table.setColumnWidth(1, 300)
-        self.table.setColumnWidth(2, 110)
-        self.table.setColumnWidth(3, 140)
-        self.table.setColumnWidth(4, 140)
+        self.table.verticalHeader().setVisible(False)
+        self.table.verticalHeader().setDefaultSectionSize(38)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.Interactive)
+        header.setStretchLastSection(False)
+        self.table.setColumnWidth(self.CHECK_COL, 46)
+        # Interactive 模式允许手动拖动；窗口尺寸变化时按权重比例重新分配，避免空白
+        initial_widths = {
+            self.SOURCE_COL: 260,
+            self.TARGET_COL: 260,
+            self.PHASE_COL: 110,
+            self.CREATED_COL: 145,
+            self.UPDATED_COL: 145,
+        }
+        for col, width in initial_widths.items():
+            self.table.setColumnWidth(col, width)
+        self._col_weights = {col: float(width) for col, width in initial_widths.items()}
+        self._syncing_cols = False
+        header.sectionResized.connect(self._on_section_resized)
+        self.table.viewport().installEventFilter(self)
         from core.migration_service import PHASE_LABELS
 
         for task in tasks:
             row = self.table.rowCount()
             self.table.insertRow(row)
+
+            check = QTableWidgetItem()
+            check.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
+            check.setCheckState(Qt.Checked)
+            self.table.setItem(row, self.CHECK_COL, check)
+
             values = [
                 task.get("source", ""),
                 task.get("target", ""),
@@ -1018,12 +1052,20 @@ class ResumeTasksDialog(QDialog):
                 task.get("created_at", "").replace("T", " "),
                 task.get("updated_at", "").replace("T", " "),
             ]
-            for col, value in enumerate(values):
-                self.table.setItem(row, col, QTableWidgetItem(str(value)))
+            for col_offset, value in enumerate(values):
+                item = QTableWidgetItem(str(value))
+                item.setFlags(Qt.ItemIsEnabled)
+                if col_offset == 0:
+                    item.setToolTip(task.get("source", ""))
+                elif col_offset == 1:
+                    item.setToolTip(task.get("target", ""))
+                self.table.setItem(row, self.CHECK_COL + 1 + col_offset, item)
+        self.table.itemChanged.connect(self._on_item_changed)
         layout.addWidget(self.table, 1)
         self.summary = QLabel("")
         self.summary.setObjectName("Muted")
         layout.addWidget(self.summary)
+        self._update_summary()
 
         buttons = QHBoxLayout()
         later = make_button("稍后处理")
@@ -1041,14 +1083,82 @@ class ResumeTasksDialog(QDialog):
         buttons.addWidget(resume_all)
         layout.addLayout(buttons)
 
+    def eventFilter(self, obj, event):
+        # 表格视口尺寸变化（含对话框拉伸）时按权重重新分配列宽
+        if obj is self.table.viewport() and event.type() == QEvent.Type.Resize:
+            self._apply_col_widths()
+        return super().eventFilter(obj, event)
+
+    def _on_section_resized(self, col: int, _old: int, new: int) -> None:
+        # 用户手动拖动：把该列新宽度记为权重，其余列按权重补足剩余空间，避免右侧空白
+        if self._syncing_cols or col == self.CHECK_COL:
+            return
+        self._col_weights[col] = float(new)
+        self._syncing_cols = True
+        try:
+            available = self.table.viewport().width() - self.table.columnWidth(self.CHECK_COL)
+            remaining = available - new
+            others = {c: w for c, w in self._col_weights.items() if c != col}
+            total_weight = sum(others.values())
+            if total_weight > 0 and remaining > 0:
+                for c, weight in others.items():
+                    self.table.setColumnWidth(c, max(60, int(remaining * weight / total_weight)))
+        finally:
+            self._syncing_cols = False
+
+    def _apply_col_widths(self) -> None:
+        if self._syncing_cols:
+            return
+        self._syncing_cols = True
+        try:
+            total_weight = sum(self._col_weights.values())
+            if total_weight <= 0:
+                return
+            available = self.table.viewport().width() - self.table.columnWidth(self.CHECK_COL)
+            for col, weight in self._col_weights.items():
+                self.table.setColumnWidth(col, max(60, int(available * weight / total_weight)))
+        finally:
+            self._syncing_cols = False
+
+    def _toggle_all(self, checked: bool) -> None:
+        if self._filling:
+            return
+        self._filling = True
+        for row in range(self.table.rowCount()):
+            item = self.table.item(row, self.CHECK_COL)
+            if item:
+                item.setCheckState(Qt.Checked if checked else Qt.Unchecked)
+        self._filling = False
+        self._update_summary()
+
+    def _on_item_changed(self, item: QTableWidgetItem) -> None:
+        if self._filling or item.column() != self.CHECK_COL:
+            return
+        states = [
+            self.table.item(row, self.CHECK_COL).checkState() == Qt.Checked
+            for row in range(self.table.rowCount())
+        ]
+        self.select_all.blockSignals(True)
+        self.select_all.setChecked(all(states))
+        self.select_all.blockSignals(False)
+        self._update_summary()
+
+    def _update_summary(self) -> None:
+        self.summary.setText(f"已选 {len(self._selected())} / 共 {len(self.tasks)} 个任务")
+
     def _selected(self) -> list[dict]:
-        rows = sorted({index.row() for index in self.table.selectedIndexes()})
-        return [self.tasks[row] for row in rows if 0 <= row < len(self.tasks)]
+        out = []
+        for row in range(self.table.rowCount()):
+            item = self.table.item(row, self.CHECK_COL)
+            if item and item.flags() & Qt.ItemIsUserCheckable and item.checkState() == Qt.Checked:
+                if 0 <= row < len(self.tasks):
+                    out.append(self.tasks[row])
+        return out
 
     def _resume_selected(self) -> None:
         chosen = self._selected()
         if not chosen:
-            QMessageBox.information(self, "请选择任务", "请先在列表中选择要恢复的任务。")
+            QMessageBox.information(self, "请选择任务", "请先勾选要恢复的任务。")
             return
         self.action_mode = "resume"
         self.chosen = chosen
@@ -1062,7 +1172,7 @@ class ResumeTasksDialog(QDialog):
     def _discard(self) -> None:
         chosen = self._selected()
         if not chosen:
-            QMessageBox.information(self, "请选择任务", "请先在列表中选择要放弃的任务。")
+            QMessageBox.information(self, "请选择任务", "请先勾选要放弃的任务。")
             return
         if not ask_confirm(
             self,

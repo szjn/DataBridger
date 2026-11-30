@@ -66,8 +66,11 @@ class _CheckCellDelegate(QStyledItemDelegate):
             pressed_here = self._press_cell == (index.row(), index.column())
             self._press_cell = None
             if pressed_here and model.flags(index) & Qt.ItemIsUserCheckable:
+                # CheckStateRole 在不同 PySide6 版本可能返回枚举或 int，
+                # 直接与 Qt.Checked 比较会恒为 False，导致勾选后永远无法取消
                 state = index.data(Qt.CheckStateRole)
-                new_state = Qt.Unchecked if state == Qt.Checked else Qt.Checked
+                checked_now = state is not None and int(getattr(state, "value", state)) == 2
+                new_state = Qt.Unchecked if checked_now else Qt.Checked
                 return bool(model.setData(index, new_state, Qt.CheckStateRole))
             return False
         return super().editorEvent(event, model, option, index)
@@ -162,6 +165,8 @@ class BrowsePage(QWidget):
         self.table.setIconSize(QSize(17, 17))
         self.table.setToolTip("双击文件夹进入；需要在资源管理器中打开时，点击操作列的“打开”按钮")
         configure_table(self.table)
+        self.table.verticalHeader().setDefaultSectionSize(44)
+        self.table.verticalHeader().setMinimumSectionSize(44)
         self.table.setItemDelegateForColumn(CHECK_COL, _CheckCellDelegate(self.table))
         header = self.table.horizontalHeader()
         header.setStretchLastSection(False)
@@ -250,6 +255,8 @@ class BrowsePage(QWidget):
         self.chips.set_items(items, recommended)
 
     def go(self, path: str, initial: bool = False, keep_checked: set[str] | None = None) -> None:
+        if getattr(self, "_filling", False):
+            return  # 表格正在分批填充，忽略填充期间的进入请求
         path = os.path.abspath(os.path.normpath(path.strip().strip('"')))
         if not os.path.isdir(path):
             if not initial:
@@ -258,30 +265,32 @@ class BrowsePage(QWidget):
                 path = os.environ.get("USERPROFILE") or os.path.expanduser("~")
         self._cancel_size_worker()
         self._generation += 1
-        try:
-            rows = list_children(path)
-        except OSError as exc:
-            show_error(self, "无法读取文件夹", humanize(exc, context="读取文件夹失败"))
-            return
-        self.current_path = path
-        self._base_rows = list(rows)
-        self._rows = self._sorted_rows(self._base_rows)
-        self._fill_table(self._rows, keep_checked)
-        self.path_bar.set_path(path, can_up=os.path.dirname(path) != path)
-        self.select_all.setChecked(False)
-        self._start_auto_sizes()
+        self._loading.start("正在加载")
+
+        def load() -> None:
+            try:
+                rows = list_children(path)
+                self.current_path = path
+                self._base_rows = list(rows)
+                self._rows = self._sorted_rows(self._base_rows)
+                self._fill_table(self._rows, keep_checked)
+                self.path_bar.set_path(path, can_up=os.path.dirname(path) != path)
+                self.select_all.setChecked(False)
+                self._start_auto_sizes()
+            except Exception as exc:  # noqa: BLE001  遮罩必须收起，异常交给全局钩子
+                show_error(self, "无法打开文件夹", f"{exc}")
+            finally:
+                self._loading.stop()
+
+        # 先让遮罩显示出来，再执行目录枚举与表格填充
+        QTimer.singleShot(10, load)
 
     def refresh(self, quiet: bool = False) -> None:
         if not self.current_path:
             return
         checked = set(self.selected_paths())
-        if not quiet:
-            self._loading.start("正在刷新")
-        try:
-            self.go(self.current_path, keep_checked=checked)
-        finally:
-            if not quiet:
-                self._loading.stop()
+        # 遮罩的生命周期由 go() 内部管理，这里不再重复 start/stop
+        self.go(self.current_path, keep_checked=checked)
 
     def go_up(self) -> None:
         if not self.current_path:
@@ -319,12 +328,26 @@ class BrowsePage(QWidget):
     def _fill_table(self, rows: list[ChildInfo], checked_paths: set[str] | None = None) -> None:
         checked = checked_paths or set()
         self._filling = True
+        self.table.setUpdatesEnabled(False)
+        try:
+            self._fill_table_inner(rows, checked)
+        finally:
+            # 任何异常都不能让 _filling 卡在 True，否则勾选/排序/导航全部失灵
+            self._filling = False
+            self.table.setUpdatesEnabled(True)
+
+    def _fill_table_inner(self, rows: list[ChildInfo], checked: set[str]) -> None:
         self.table.setRowCount(0)
         self._action_buttons = []
-        for child in rows:
+        self._row_by_path = {}
+        lazy_actions = len(rows) > self.LAZY_ACTION_THRESHOLD
+        from PySide6.QtWidgets import QApplication
+
+        total = len(rows)
+        for index, child in enumerate(rows):
             row = self.table.rowCount()
             self.table.insertRow(row)
-            self.table.setRowHeight(row, 44)
+            self._row_by_path[child.path] = row
 
             check = QTableWidgetItem()
             check.setData(Qt.UserRole, child.path)
@@ -390,6 +413,14 @@ class BrowsePage(QWidget):
             time_item.setForeground(QColor(MUTED))
             self.table.setItem(row, TIME_COL, time_item)
 
+            if lazy_actions:
+                # 超大目录不逐行创建按钮控件（这是卡顿的主因），操作走右键菜单
+                hint = QTableWidgetItem()
+                hint.setToolTip("子文件夹较多，已简化操作列；右键本行可打开、计算大小或迁移")
+                self.table.setItem(row, ACTION_COL, hint)
+                self._row_by_path[child.path] = row
+                continue
+
             action_wrap = QWidget()
             action_layout = QHBoxLayout(action_wrap)
             action_layout.setContentsMargins(0, 0, 6, 0)
@@ -440,7 +471,12 @@ class BrowsePage(QWidget):
                     item = self.table.item(row, col)
                     if item:
                         item.setBackground(bg)
-        self._filling = False
+
+            # 大目录（如 Temp 下成千上万项）分批填充：每个分块边界重绘一次，其余时间关闭重绘
+            if (index + 1) % 200 == 0 and index + 1 < total:
+                self.table.setUpdatesEnabled(True)
+                QApplication.processEvents()
+                self.table.setUpdatesEnabled(False)
         self._update_footer()
         if not rows:
             self.sel_label.setText("这个文件夹下没有子文件夹")
@@ -613,6 +649,9 @@ class BrowsePage(QWidget):
         show_info(self, "链接信息", f"链接位置：\n{child.path}\n\n真实位置：\n{target or '（读取失败）'}")
 
     # ---------- 大小计算 ----------
+    AUTO_SIZE_CAP = 150  # 子文件夹过多时只自动统计前 N 项，其余可右键“计算大小”
+    LAZY_ACTION_THRESHOLD = 500  # 超过此行数时不再逐行创建操作按钮（右键菜单仍可用）
+
     def _start_auto_sizes(self) -> None:
         normal = [
             c.path
@@ -624,7 +663,7 @@ class BrowsePage(QWidget):
             for c in self._rows
             if not c.is_junction and c.blocked_reason and self.scanner.cached(c.path) is None
         ]
-        paths = normal + blocked
+        paths = (normal + blocked)[: self.AUTO_SIZE_CAP]
         if not paths:
             return
         generation = self._generation
@@ -665,16 +704,17 @@ class BrowsePage(QWidget):
     def _on_size(self, generation: int, path: str, result) -> None:
         if generation != self._generation:
             return
-        for row in range(self.table.rowCount()):
-            item = self.table.item(row, CHECK_COL)
-            if not item or item.data(Qt.UserRole) != path:
-                continue
-            size_item = self.table.item(row, SIZE_COL)
-            if not size_item:
-                continue
+        row = self._row_by_path.get(path)
+        if row is None:
+            return
+        size_item = self.table.item(row, SIZE_COL)
+        if size_item:
             self._apply_size_result(size_item, result)
-            break
-        self._update_footer()
+        # 大目录下统计结果很多，页脚按批次刷新，避免频繁全表扫描
+        self._size_results_since_footer = getattr(self, "_size_results_since_footer", 0) + 1
+        if self._size_results_since_footer >= 25:
+            self._size_results_since_footer = 0
+            self._update_footer()
 
     def _on_size_done(self, generation: int) -> None:
         if generation == self._generation:
