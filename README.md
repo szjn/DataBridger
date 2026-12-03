@@ -4,6 +4,8 @@ Data Bridger 是一款面向 Windows 的桌面文件夹迁移工具。它通过 
 
 项目使用 Python 和 PySide6 构建，所有配置、迁移台账和操作日志均保存在本机。
 
+要使用skill？[点击跳转](https://github.com/szjn/databridger-skill)
+
 ## 主要功能
 
 - **文件夹浏览与批量迁移**：浏览主目录、桌面、下载、文档及其他目录，选择一个或多个文件夹进行迁移。
@@ -33,9 +35,9 @@ psutil>=5.9,<8
 
 ## 快速开始
 
-### 方式一：使用安装程序（推荐普通用户）
+### 方式一：使用安装程序
 
-1. 取得安装包 `DataBridger-Setup-1.0.0.exe`。
+1. 取得安装包 **[DataBridger-Setup-1.0.0.exe](https://github.com/szjn/DataBridger/releases/tag/v1.0.0)**。
 2. 双击安装包，按提示完成安装。
 3. 从桌面快捷方式或开始菜单启动 Data Bridger。
 
@@ -43,7 +45,12 @@ psutil>=5.9,<8
 
 卸载时，可使用开始菜单中的“卸载 Data Bridger”，或在 Windows 的“设置 → 应用 → 已安装的应用”中卸载。**卸载默认保留 `%APPDATA%\DataBridger` 中的配置、联结台账、日志和任务记录。**
 
-### 方式二：使用依赖安装脚本（源码运行）
+### 方式二：使用压缩包
+1. 下载压缩包 **[DataBridger.zip](https://github.com/szjn/DataBridger/releases/tag/v1.0.0)**。
+2. 解压到指定目录。
+3. 双击 DataBridger.exe 运行。
+
+### 方式三：使用依赖安装脚本（源码运行）
 
 1. 克隆或下载本项目，并进入项目根目录。
 2. 双击 `首次安装依赖.bat`，按提示创建 `.venv` 并安装依赖。首次安装需要联网。
@@ -53,7 +60,7 @@ psutil>=5.9,<8
 
 > `启动DataBridger.vbs` 会优先启动已有的 `dist\DataBridger\DataBridger.exe`，不存在时再使用 `.venv` 运行源码。
 
-### 方式三：从源码运行
+### 方式四：从源码运行
 
 在 Windows 命令提示符中执行：
 
