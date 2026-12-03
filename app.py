@@ -68,7 +68,7 @@ def main() -> int:
     app.setStyle("Fusion")
     app.setFont(QFont("Microsoft YaHei UI", 10))
     app.setStyleSheet(APP_QSS)
-    icon = make_app_icon(64)
+    icon = make_app_icon()
     app.setWindowIcon(icon)
     app.installEventFilter(HandCursorFilter(app))
     _install_exception_hook()

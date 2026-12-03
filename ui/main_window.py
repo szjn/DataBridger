@@ -51,7 +51,7 @@ class MainWindow(QMainWindow):
         self._pending_tasks: list[dict] = []
 
         self.setWindowTitle("Data Bridger · 目录联结管理器")
-        self.setWindowIcon(make_app_icon(64))
+        self.setWindowIcon(make_app_icon())
         self.setMinimumSize(1040, 660)
 
         screen = QApplication.primaryScreen()
@@ -73,7 +73,7 @@ class MainWindow(QMainWindow):
         header_layout.setSpacing(10)
 
         icon = QLabel()
-        icon.setPixmap(make_app_icon(40).pixmap(40, 40))
+        icon.setPixmap(make_app_icon().pixmap(40, 40))
         icon.setFixedSize(40, 40)
         header_layout.addWidget(icon)
 

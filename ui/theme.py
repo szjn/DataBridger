@@ -7,7 +7,6 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (
     QColor,
     QIcon,
-    QLinearGradient,
     QPainter,
     QPainterPath,
     QPen,
@@ -289,50 +288,8 @@ APP_QSS = (
 )
 
 
-def make_app_icon(size: int = 64) -> QIcon:
-    pm = QPixmap(size, size)
-    pm.fill(Qt.transparent)
-    painter = QPainter(pm)
-    painter.setRenderHint(QPainter.Antialiasing)
-    k = size / 64.0
-    gradient = QLinearGradient(0, 0, size, size)
-    gradient.setColorAt(0.0, QColor("#5B95FF"))
-    gradient.setColorAt(1.0, QColor("#1E4FD6"))
-    painter.setBrush(gradient)
-    painter.setPen(Qt.NoPen)
-    painter.drawRoundedRect(QRectF(2 * k, 2 * k, size - 4 * k, size - 4 * k), 15 * k, 15 * k)
-
-    folder = QPainterPath()
-    folder.moveTo(13 * k, 24 * k)
-    folder.lineTo(13 * k, 19 * k)
-    folder.quadTo(13 * k, 16 * k, 16 * k, 16 * k)
-    folder.lineTo(26 * k, 16 * k)
-    folder.quadTo(28.5 * k, 16 * k, 30 * k, 18.5 * k)
-    folder.lineTo(31.5 * k, 21 * k)
-    folder.lineTo(48 * k, 21 * k)
-    folder.quadTo(51 * k, 21 * k, 51 * k, 24 * k)
-    folder.lineTo(51 * k, 46 * k)
-    folder.quadTo(51 * k, 49 * k, 48 * k, 49 * k)
-    folder.lineTo(16 * k, 49 * k)
-    folder.quadTo(13 * k, 49 * k, 13 * k, 46 * k)
-    folder.closeSubpath()
-    painter.setBrush(QColor("#FFFFFF"))
-    painter.drawPath(folder)
-
-    # 文件夹里放一个与“联结管理”一致的链条图标，表示目录联结
-    painter.save()
-    painter.translate(32 * k, 35 * k)
-    painter.rotate(-45)
-    painter.scale(0.5 * k, 0.5 * k)
-    link_pen = QPen(QColor("#1E4FD6"), 6.6)
-    link_pen.setCapStyle(Qt.RoundCap)
-    painter.setPen(link_pen)
-    painter.setBrush(Qt.NoBrush)
-    painter.drawRoundedRect(QRectF(-20, -10, 24, 20), 10, 10)
-    painter.drawRoundedRect(QRectF(-4, -10, 24, 20), 10, 10)
-    painter.restore()
-    painter.end()
-    return QIcon(pm)
+def make_app_icon() -> QIcon:
+    return QIcon((_ICON_DIR / "app.ico").as_posix())
 
 
 def make_nav_icon(kind: str, color: str = "#5B6472", size: int = 64) -> QIcon:
