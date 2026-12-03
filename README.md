@@ -4,6 +4,8 @@ Data Bridger 是一款面向 Windows 的桌面文件夹迁移工具。它通过 
 
 项目使用 Python 和 PySide6 构建，所有配置、迁移台账和操作日志均保存在本机。
 
+要使用skill？[点击跳转](https://github.com/szjn/databridger-skill)
+
 ## 主要功能
 
 - **文件夹浏览与批量迁移**：浏览主目录、桌面、下载、文档及其他目录，选择一个或多个文件夹进行迁移。
